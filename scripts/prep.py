@@ -108,7 +108,7 @@ def page_diffs(page_no, blines, slines):
 # Resolution for pages that have to be rendered rather than extracted. 200 DPI
 # keeps print legible and is about the largest page image Claude takes in
 # without first scaling it down.
-RENDER_DPI = 200
+RENDER_DPI = 300
 
 # Records the PDF offset this prep used, beside the page directories.
 RUN_FILE = "prep.json"
