@@ -1,5 +1,9 @@
 # sane-diff
 
+> **Continued in [diff-scribe](https://github.com/tylergneill/diff-scribe)**,
+> which brings sane-diff and claude-sanskrit-scribe together in one tool. This
+> repository is no longer developed.
+
 Reconciles two page-aligned transcriptions of the same text, one page at a
 time, with a language model reading both, and the page images too if you
 like. Language-agnostic, with Sanskrit as a default.
@@ -32,7 +36,7 @@ otherwise the model has to transliterate as it reads.
 | Python 3.9+ (tested on 3.11) | on macOS already, or `brew install python` | everything |
 | `make` | `xcode-select --install` | everything |
 | poppler | `brew install poppler` | extracting page images |
-| litellm, tqdm | `pip install -r requirements.txt` | the Gemini run; progress bars (optional) |
+| litellm, tqdm, claude-sanskrit-scribe | `pip install -r requirements.txt`, with [claude-sanskrit-scribe](https://github.com/tylergneill/claude-sanskrit-scribe) checked out beside this repo (installed editable) | the Gemini run; progress bars (optional); fix-gaps' second reading |
 | Claude Code | [claude.com/claude-code](https://claude.com/claude-code), then run `claude` once to log in (Max plan or higher recommended; see below) | the Claude runs |
 | Gemini API key | `GEMINI_API_KEY=...` in `.env` at the repo root (gitignored), or in your environment | the Gemini run |
 | meld | `brew install --cask meld` | optional: reading output against the base |
@@ -44,23 +48,26 @@ macOS `open`.
 
 ```sh
 make init BASE=path/to/base.txt SUGGESTER=path/to/suggester.txt IMAGE=path/to/image.pdf
-make prep-pending
+make prep-images
+make prep-diffs
 make resolve
 make review-items
+make clean-up
 ```
 
 | target | what it does | output |
 |---|---|---|
 | `init` | clears `input/` (except `notes.md`), `tmp/` and `output/`, asking first if the last two hold anything, then copies in the files. `IMAGE` is optional; without it only no-vision runs work. | |
-| `prep-pending` | finds every disagreement, page by page, and lists pages still to resolve | |
+| `prep-images` | extracts every page image from the PDF into `tmp/pages/NNNN/page.jpg`, where it stays until `clean-up` | |
+| `prep-diffs` | finds every disagreement, page by page, and lists pages still to resolve. Run it again whenever the texts change: a page that now agrees drops out, and a page whose diffs would change under existing verdicts is refused. | |
 | `resolve` | Claude sub-agents settle each disagreement, looking at the page image | `output/claude-vision/` |
 | `resolve-claude-no-vision` | the same, from the texts and notes only | `output/claude-no-vision/` |
 | `resolve-gemini-no-vision` | the Gemini API rewrites each page whole, as the old notebook did | `output/gemini-no-vision/` |
 | `review-items` | walks the `resolve` run's questionable verdicts, opening each page image | |
 | `review-items-summary` | counts the `resolve` run's verdicts by source and confidence | |
 | `review-items-no-vision`, `review-items-no-vision-summary` | the same for `resolve-claude-no-vision` | |
-| `report` | rewrites the `resolve` run's output from its verdicts, keeping the page images; `VISION=no` for `resolve-claude-no-vision`. Run it after settling verdicts in review. | `output/<run>/` |
-| `finish`, `finish-claude-no-vision`, `finish-gemini-no-vision` | `report`, then removes the page images. Each run ends with this on its own. | `output/<run>/` |
+| `report` | writes the `resolve` run's output from its verdicts; `VISION=no` for `resolve-claude-no-vision`. Each run ends with this on its own; run it again after settling verdicts in review. | `output/<run>/` |
+| `clean-up` | deletes the page images, the bulk of `tmp/`, and the crops agents made | |
 
 Every target takes `PAGES=3-5`. `resolve-claude-no-vision` takes
 `LANGUAGE=Latin` (or any language; the default is the `LANGUAGE` line in
@@ -76,7 +83,7 @@ concurrent Gemini calls (default 20, in `scripts/merge.py`).
 where the PDF starts:
 
 - If the markers already give printed page numbers (`=== 152 ===` on the PDF's
-  first page), give `prep-pending` the PDF page index minus the printed number,
+  first page), give `prep-images` the PDF page index minus the printed number,
   e.g. `PDF_OFFSET=-151` when the PDF starts at printed page 152, or
   `PDF_OFFSET=-2` when it starts at printed page 3.
 - If the markers count PDF pages from 1 (`=== 1 ===` on the PDF's first page,
@@ -89,12 +96,12 @@ where the PDF starts:
   writes `corrected.renumbered.txt` beside it.
 
 Directory `tmp/pages/NNNN/` takes the marker's number either way. Later image
-extraction reuses the offset `prep-pending` recorded in `tmp/pages/prep.json`.
+extraction reuses the offset `prep-images` recorded in `tmp/pages/prep.json`.
 
-Each `resolve*` finishes itself: it writes `output/<run>/`, then deletes the page
-images, the bulk of `tmp/`; the `review-items*` targets extract them again (fast).
-A Claude run finishes inside its Claude session, once no page is left to dispatch;
-if you end the session early, run its `finish` target yourself.
+Each `resolve*` ends by writing `output/<run>/`. A Claude run does this inside
+its Claude session, once no page is left to dispatch; if you end the session
+early, run `make report` yourself. The page images stay until `make clean-up`;
+the `review-items*` targets extract any that are missing.
 
 The `resolve*` targets differ along three axes:
 
@@ -142,6 +149,83 @@ rest of `tmp/`, after asking.
 The prompt is `agents/gemini-harmonizer.md`, the old notebook's, with the two
 pages filled in; it does not use `input/notes.md`. `python3 scripts/merge.py
 prompt 12` prints exactly what page 12 is sent.
+
+## Getting the two texts to line up
+
+Before resolving, the two texts often need work to line up: page markers,
+big gaps, then line by line. The steps for these sit between `prep-images`
+and `resolve`:
+
+```sh
+make prep-images
+make align-pages SOURCE=suggester   # ends in a chat
+make prep-diffs
+make fix-gaps                       # ends in a chat
+make align-lines                    # ends in a chat
+make prep-diffs
+make resolve
+```
+
+Each ends in a Claude session that reports what it did and waits for you;
+nothing in `input/` changes unless you say so there. Each has its own notes
+file in `input/`, kept by `make init`: `notes_markers.md` for
+`align-pages`, `notes_gaps.md` for `fix-gaps`, `notes_lines.md` for
+`align-lines`.
+
+**align-pages** puts the source's page markers into the other text in place
+of its own. `SOURCE` is `base`, `suggester`, or a path to another file with
+the same text and the complete set; `TARGET=both` rewrites both inputs.
+Markers that agree (same number, within 20 letters) are left exactly as
+they were; a wrong number is fixed in place; a missing marker goes in on
+its own line, adding no blank lines, so the spacing that tells a new
+paragraph from prose running across a page survives. Nothing else in the
+text changes, and the script checks that. The placing is done by
+`scripts/align.py`, with `scripts/transfer_page_markers.py`, a copy of
+hansel-data's.
+
+It writes `tmp/align/<role>.txt` and `report.txt`, worst first. The session
+then looks at the flagged pages in their images and tells you what
+happened on each: old markers misnumbered, a marker missing, the transfer
+unsure but right, or wrong. If a passage one text lacks throws the transfer
+off, the report says where (`LOST from page 214 on ... page(s) 214, 215,
+216 not in the base`): close that gap first, then run it again.
+
+**fix-gaps** closes the big gaps: a run of about a line (8 words) or more
+that one text has and the other lacks, and a line repeated within a few
+lines in one text only, the usual OCR failure. Anything smaller is left to
+resolve. Each page with gaps goes through two agents: scribe
+([claude-sanskrit-scribe](https://github.com/tylergneill/claude-sanskrit-scribe))
+transcribes the lines around each gap from the page image, finding them by
+the words just before and after, and without seeing the gap's text in
+either transcription; then a settler (`agents/gap-settler.md`) decides each gap from the two
+texts, scribe's reading as a second opinion, and the image, making both
+texts read the same there. A gap it can't decide, or a passage that isn't
+on the page's image at all, it leaves open. `scripts/gaps.py` then checks
+that every change falls within a gap (a page whose edits stray is set
+aside), and writes `tmp/gaps/base.txt`, `suggester.txt` and `report.txt`:
+what was done, by kind, and the open cases, hardest first.
+
+`SCRIBE_PROFILE` (default `deva_print`) is scribe's profile for the
+edition. A `## Scribe` section in `notes_gaps.md` is passed to scribe as
+notes on the edition; the rest of the notes, being about the two texts,
+goes to the settler only.
+
+**align-lines** lines the two texts up line by line. Neither text's layout
+can simply be copied, so an agent per page (`agents/line-setter.md`) first
+sets out the base's lines following the print, diplomatically: one line
+per prose paragraph, one per verse line, and a blank line between blocks.
+`notes_lines.md` says where the text should differ from the print. It
+changes only whitespace, and keeps each page's start
+and end, which say whether the page runs on from the one before.
+`scripts/lines.py` then refuses any page whose words changed, and carries
+the base's layout over to the suggester by aligning the words. It writes
+`tmp/lines/base.txt`, `suggester.txt` and `report.txt`.
+
+The agents run on Sonnet by default (`LINES_MODEL=` with nothing uses the
+session's model). In a test on four
+pages, it set them out as the default did, except for one verse the print
+runs on like prose: Sonnet kept it as printed, the default set it out as
+verse. Say which you want in `notes_lines.md`.
 
 ## Review
 
