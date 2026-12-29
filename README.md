@@ -1,5 +1,9 @@
 # sane-diff
 
+> **Continued in [diff-scribe](https://github.com/tylergneill/diff-scribe)**,
+> which brings sane-diff and claude-sanskrit-scribe together in one tool. This
+> repository is no longer developed.
+
 Reconciles two page-aligned transcriptions of the same text, one page at a
 time, with a language model reading both, and the page images too if you
 like. Language-agnostic, with Sanskrit as a default.
